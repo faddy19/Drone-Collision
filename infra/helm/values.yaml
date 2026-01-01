@@ -1,0 +1,131 @@
+# EurW&B Helm Values
+
+# Global configuration
+global:
+  imageRegistry: ""
+  imagePullSecrets: []
+
+# Backend configuration
+backend:
+  replicaCount: 2
+  image:
+    repository: eurwb/backend
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 200m
+      memory: 256Mi
+  env:
+    ENVIRONMENT: production
+    LOG_LEVEL: INFO
+  secrets:
+    secretKeyRef: eurwb-secrets
+
+# Frontend configuration
+frontend:
+  replicaCount: 2
+  image:
+    repository: eurwb/frontend
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  resources:
+    limits:
+      cpu: 500m
+      memory: 512Mi
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
+# Worker configuration
+worker:
+  replicaCount: 2
+  image:
+    repository: eurwb/backend
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+    requests:
+      cpu: 200m
+      memory: 256Mi
+
+# PostgreSQL (using Bitnami chart)
+postgresql:
+  enabled: true
+  auth:
+    username: eurwb
+    database: eurwb
+    existingSecret: eurwb-secrets
+    secretKeys:
+      userPasswordKey: postgres-password
+  primary:
+    persistence:
+      size: 20Gi
+  architecture: standalone
+
+# Redis (using Bitnami chart)
+redis:
+  enabled: true
+  auth:
+    enabled: false
+  architecture: standalone
+  master:
+    persistence:
+      size: 5Gi
+
+# MinIO (using Bitnami chart)
+minio:
+  enabled: true
+  auth:
+    existingSecret: eurwb-secrets
+    rootUserSecretKey: minio-root-user
+    rootPasswordSecretKey: minio-root-password
+  persistence:
+    size: 50Gi
+  defaultBuckets: "artifacts,models,reports"
+
+# Ingress
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+  hosts:
+    - host: eurwb.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+          service: frontend
+        - path: /api
+          pathType: Prefix
+          service: backend
+  tls:
+    - secretName: eurwb-tls
+      hosts:
+        - eurwb.example.com
+
+# Service accounts
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Pod disruption budgets
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Network policies
+networkPolicy:
+  enabled: false
+
+# EU data residency
+dataResidency:
+  region: eu-central-1
+  enforceRegion: true

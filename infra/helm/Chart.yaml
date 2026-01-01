@@ -1,0 +1,14 @@
+apiVersion: v2
+name: eurwb
+description: EurW&B - European Weights & Biases MLOps Platform
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - mlops
+  - experiment-tracking
+  - machine-learning
+  - gdpr
+maintainers:
+  - name: EurW&B Team
+    email: team@eurwb.io

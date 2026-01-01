@@ -1,0 +1,168 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: eurwb-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-eurwb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-eurwb_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-eurwb}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/docker/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-eurwb}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eurwb-network
+
+  # Redis for task queue and caching
+  redis:
+    image: redis:7-alpine
+    container_name: eurwb-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eurwb-network
+
+  # MinIO for S3-compatible object storage
+  minio:
+    image: minio/minio:latest
+    container_name: eurwb-minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-eurwb_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-eurwb_minio_secret}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eurwb-network
+
+  # MinIO setup - creates buckets
+  minio-setup:
+    image: minio/mc:latest
+    container_name: eurwb-minio-setup
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set eurwb http://minio:9000 $${MINIO_ROOT_USER:-eurwb_minio} $${MINIO_ROOT_PASSWORD:-eurwb_minio_secret};
+      mc mb -p eurwb/artifacts;
+      mc mb -p eurwb/models;
+      mc mb -p eurwb/reports;
+      mc anonymous set download eurwb/reports;
+      exit 0;
+      "
+    networks:
+      - eurwb-network
+
+  # Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: eurwb-backend
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-eurwb}:${POSTGRES_PASSWORD:-eurwb_dev_password}@postgres:5432/${POSTGRES_DB:-eurwb}
+      - REDIS_URL=redis://redis:6379/0
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-eurwb_minio}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-eurwb_minio_secret}
+      - MINIO_SECURE=false
+      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}
+      - ENVIRONMENT=development
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - LOG_LEVEL=INFO
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    networks:
+      - eurwb-network
+
+  # RQ Worker for background tasks
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: eurwb-worker
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-eurwb}:${POSTGRES_PASSWORD:-eurwb_dev_password}@postgres:5432/${POSTGRES_DB:-eurwb}
+      - REDIS_URL=redis://redis:6379/0
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-eurwb_minio}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-eurwb_minio_secret}
+      - MINIO_SECURE=false
+      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production}
+      - ENVIRONMENT=development
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./backend:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: rq worker --url redis://redis:6379/0 eurwb-high eurwb-default eurwb-low
+    networks:
+      - eurwb-network
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: eurwb-frontend
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - backend
+    command: npm run dev
+    networks:
+      - eurwb-network
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+
+networks:
+  eurwb-network:
+    driver: bridge
